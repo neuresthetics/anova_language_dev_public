@@ -10,7 +10,7 @@
    imported pack (fallback), are stored on this device only (IndexedDB) and merged on top. */
 (function () {
   "use strict";
-  var APP_VERSION = "1.7.0";
+  var APP_VERSION = "1.7.1";
   var SHARE_URL = "https://neuresthetics.github.io/anova_language_dev_public/";
   var FEEDBACK_EMAIL = "neuresthetics@gmail.com";
   var LS = { settings: "wb.settings", hidden: "wb.hidden", log: "wb.log", custom: "wb.custom" };
@@ -39,7 +39,8 @@
     boardColor: "dark",      // dark | light | blue
     bigButtons: false,       // "Starter (big buttons)": same words and order, empty rows/columns closed up
     simpleMode: false,       // 1.7: Simple mode, one page of big buttons (parent settings only)
-    simpleWords: null,       // ids chosen for Simple mode (up to 9); null = the usual first signed words
+    simpleWords: null,       // ids chosen for Simple mode (up to 9), in order; null = the usual first signed words
+    simpleMove: true,        // 1.7.1: in Simple mode, holding a button ~0.5 s lets her drag it to another place
     buttonLook: "classic"    // 1.6: classic | chunky | tint | pebble (surface only; positions never change)
   };
   /* Letter NAMES as the voice should say them (a lone "A" can come out as "uh", and
@@ -108,6 +109,7 @@
   if (["classic", "chunky", "tint", "pebble"].indexOf(settings.buttonLook) < 0) settings.buttonLook = "classic";
   // 1.7: Simple mode is off unless a parent turned it on; its word list must be a short list of ids
   settings.simpleMode = settings.simpleMode === true;
+  settings.simpleMove = settings.simpleMove !== false;
   if (!Array.isArray(settings.simpleWords)) settings.simpleWords = null;
   else settings.simpleWords = settings.simpleWords.filter(function (x) { return typeof x === "string"; }).slice(0, 9);
   /* 1.5.4: letters are said by name when typed. Saved settings from before this carry the old
@@ -844,7 +846,7 @@
     var g = el("div", "grid simple");
     g.style.gridTemplateColumns = "repeat(" + sz.cols + ", minmax(0, 1fr))";
     g.style.gridTemplateRows = "repeat(" + sz.rows + ", minmax(0, 1fr))";
-    list.forEach(function (w) { g.appendChild(wordButton(w, simpleSay)); });
+    list.forEach(function (w, i) { var sb = wordButton(w, simpleSay); sb.style.order = String(i); g.appendChild(sb); });
     board.appendChild(g);
   }
   function simpleSay(w) {
@@ -853,8 +855,110 @@
     talk([tokenFromWord(w)], [0], { hl: function () {} });
   }
   /* a resize / rotation: redraw Simple mode only if its grid shape changed, else just refit text */
+
+  /* ---------- 1.7.1: drag to move in Simple mode ----------
+     A quick tap says and shows the word, as before. Holding a button about 0.5 s lifts it (it grows
+     and floats under the finger); dragging it over another button moves it there, and the ones in
+     between shift along. Letting go drops it and saves the new order. A hold that lifts but is let
+     go without moving says nothing: the lift itself is the feedback, and a word spoken at the end
+     of a long hold would feel late and could startle. With "Let her move the buttons" off, a hold
+     behaves like a long tap (says the word on release), as in 1.7.0. */
+  var DRAG_HOLD_MS = 500, DRAG_SLOP = 12;
+  function simpleIds() { return simpleList().map(function (w) { return w.id; }); }
+  function saveSimpleOrder(ids) { settings.simpleWords = ids.slice(0, 9); saveSettings(); }
+  function onSimplePress(b, w, say) {
+    var pid = null, downAt = 0, x0 = 0, y0 = 0, holdT = null, lifted = false, moved = false, upAt = 0;
+    b.style.touchAction = "none";
+    function cancelHold() { clearTimeout(holdT); holdT = null; }
+    function finish(reorder) {
+      cancelHold();
+      if (lifted) simpleDrop(b, reorder);
+      lifted = false; pid = null; b.classList.remove("pressed");
+    }
+    b.addEventListener("pointerdown", function (e) {
+      if (pid !== null || simpleDrag || (e.pointerType === "mouse" && e.button !== 0)) return;
+      pid = e.pointerId; downAt = Date.now(); x0 = e.clientX; y0 = e.clientY; lifted = false; moved = false;
+      b.classList.add("pressed");
+      if (b.setPointerCapture) { try { b.setPointerCapture(pid); } catch (x) { /* ignore */ } }
+      if (settings.simpleMove !== false) holdT = setTimeout(function () {
+        holdT = null;
+        if (pid === null || moved) return;
+        lifted = true;
+        simpleLift(b, w, x0, y0);
+      }, DRAG_HOLD_MS);
+    });
+    b.addEventListener("pointermove", function (e) {
+      if (e.pointerId !== pid) return;
+      if (lifted) { e.preventDefault(); simpleDragMove(e.clientX, e.clientY); return; }
+      if (Math.abs(e.clientX - x0) + Math.abs(e.clientY - y0) > DRAG_SLOP) { moved = true; cancelHold(); }
+    });
+    b.addEventListener("pointerup", function (e) {
+      if (e.pointerId !== pid) return;
+      var dur = Date.now() - downAt, wasLifted = lifted;
+      upAt = Date.now();
+      var r = b.getBoundingClientRect();
+      var near = wasLifted || (e.clientX >= r.left - PRESS_SLOP && e.clientX <= r.right + PRESS_SLOP && e.clientY >= r.top - PRESS_SLOP && e.clientY <= r.bottom + PRESS_SLOP);
+      finish(true);
+      if (wasLifted) { e.preventDefault(); return; }          // a lift never says the word on release
+      if (near && !moved) { e.preventDefault(); say(); }
+      else if (near && dur < 1000) { e.preventDefault(); say(); }   // a short slide that stays on the button still counts, like the rest of the app
+    });
+    b.addEventListener("pointercancel", function (e) { if (e.pointerId === pid) { upAt = Date.now(); finish(true); } });
+    b.addEventListener("touchstart", function (e) { if (e.cancelable) e.preventDefault(); }, { passive: false });
+    // keyboard / switch / screen reader: a plain click says the word (ignore the click after a pointer press)
+    b.addEventListener("click", function (e) {
+      e.preventDefault();
+      if (e.detail !== 0 && (pid !== null || Date.now() - upAt < 1000)) return;
+      say();
+    });
+  }
+  var simpleDrag = null;
+  function simpleLift(b, w, x, y) {
+    var r = b.getBoundingClientRect();
+    var ghost = b.cloneNode(true);
+    ghost.classList.add("simple-ghost"); ghost.removeAttribute("id"); ghost.setAttribute("aria-hidden", "true"); ghost.tabIndex = -1;
+    ghost.style.width = r.width + "px"; ghost.style.height = r.height + "px";
+    document.getElementById("app").appendChild(ghost);
+    b.classList.add("simple-slot");
+    simpleDrag = { id: w.id, ghost: ghost, dx: x - (r.left + r.width / 2), dy: y - (r.top + r.height / 2), order: simpleIds() };
+    simpleDragMove(x, y);
+  }
+  function simpleDragMove(x, y) {
+    var d = simpleDrag; if (!d) return;
+    var cx = x - d.dx, cy = y - d.dy;
+    d.ghost.style.left = cx + "px"; d.ghost.style.top = cy + "px";
+    var cells = [].slice.call(document.querySelectorAll("#board .grid.simple .cell.btn"));
+    var hit = -1;
+    cells.forEach(function (c, i) {
+      var r = c.getBoundingClientRect();
+      if (cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom) hit = i;
+    });
+    if (hit < 0) return;
+    var from = d.order.indexOf(d.id), toId = cells[hit].getAttribute("data-sid"), to = d.order.indexOf(toId);
+    if (from < 0 || to < 0 || from === to) return;
+    d.order.splice(from, 1); d.order.splice(to, 0, d.id);
+    // move the buttons (the lifted one's empty slot travels with it) without rebuilding them
+    var g = document.querySelector("#board .grid.simple"), byId = {};
+    cells.forEach(function (c) { byId[c.getAttribute("data-sid")] = c; });
+    // (CSS order, not moving the nodes: moving a node in the DOM can drop its pointer capture)
+    d.order.forEach(function (id, i) { byId[id].style.order = String(i); });
+  }
+  function simpleDrop(b, keep) {
+    var d = simpleDrag; if (!d) return;
+    simpleDrag = null;
+    if (d.ghost.parentNode) d.ghost.parentNode.removeChild(d.ghost);
+    b.classList.remove("simple-slot");
+    if (keep && d.order.join("|") !== simpleIds().join("|")) {
+      saveSimpleOrder(d.order);
+      // the buttons were moved in the DOM; rebuild so labels, pictures and handlers match the order
+      render();
+      var nb = document.querySelector('#board .grid.simple [data-sid="' + d.id + '"]');
+      if (nb) { nb.classList.add("simple-landed"); setTimeout(function () { nb.classList.remove("simple-landed"); }, 400); }
+    } else if (!keep) render();
+  }
   function refitSimple() {
     if (!document.body.classList.contains("simple")) return false;
+    if (simpleDrag) return true;   // don't rebuild under a finger that is dragging
     var g = $("board").querySelector(".grid.simple"), sz = simpleGrid(simpleList().length);
     if (!g || g.style.gridTemplateColumns.indexOf("repeat(" + sz.cols + ",") !== 0 || g.style.gridTemplateRows.indexOf("repeat(" + sz.rows + ",") !== 0) { render(); return true; }
     fitLabels($("board")); fitSimpleWord(); return true;
@@ -918,7 +1022,14 @@
     b.appendChild(el("span", "lbl", caseWord(w.label)));
     if (pic && showMode() === "pic") b.classList.add("piconly");
     b.setAttribute("aria-label", w.label + (w.type === "folder" ? " folder" : ""));
-    if (onPick) { onTap(b, "w:" + w.id, function () { flashTapped(b); onPick(w); }); return b; }
+    if (onPick) {
+      b.setAttribute("data-sid", w.id);
+      onSimplePress(b, w, function () {
+        if (b.disabled || !guard("w:" + w.id)) return;
+        Clips.unlock(); flashTapped(b); onPick(w);
+      });
+      return b;
+    }
     onTap(b, "w:" + w.id, function () {
       flashTapped(b);
       if (w.type === "folder") { stopAll(); state.page = w.target; render(); return; }
@@ -1547,14 +1658,28 @@
     var box = $("simple-words"); if (!box) return;
     box.textContent = "";
     var list = simpleList();
-    list.forEach(function (w) {
-      var chip = el("span", "simple-chip t-" + (w.type || "noun"));
+    list.forEach(function (w, ci) {
+      var chip = el("span", "simple-chip t-" + (w.type || "noun")), idx = list.indexOf(w);
+      chip.setAttribute("data-sid", w.id); chip.style.order = String(ci);
+      var grip = el("span", "simple-grip", "\u2630"); grip.setAttribute("aria-hidden", "true"); chip.appendChild(grip);
       chip.appendChild(el("span", null, (w.emoji ? w.emoji + " " : "") + w.label));
+      [["\u2191", -1, "Move " + w.label + " earlier"], ["\u2193", 1, "Move " + w.label + " later"]].forEach(function (m) {
+        var mb = el("button", "simple-mv", m[0]); mb.type = "button"; mb.setAttribute("aria-label", m[2]);
+        mb.disabled = idx + m[1] < 0 || idx + m[1] >= list.length;
+        mb.addEventListener("click", function () {
+          var ids = list.map(function (v) { return v.id; }), j = idx + m[1];
+          var t = ids[idx]; ids[idx] = ids[j]; ids[j] = t;
+          saveSimpleOrder(ids); renderSimpleSettings();
+          var again = $("simple-words").querySelector('[data-sid="' + w.id + '"] .simple-mv[aria-label="' + m[2] + '"]'); if (again && !again.disabled) again.focus();
+        });
+        chip.appendChild(mb);
+      });
       var x = el("button", "simple-x", "\u2715"); x.type = "button"; x.setAttribute("aria-label", "Remove " + w.label);
       x.addEventListener("click", function () {
         if (list.length <= 1) return;
         settings.simpleWords = list.filter(function (v) { return v !== w; }).map(function (v) { return v.id; }); saveSettings(); renderSimpleSettings();
       });
+      setupChipDrag(chip);
       chip.appendChild(x); box.appendChild(chip);
     });
     var sel = $("simple-add"); sel.textContent = "";
@@ -1565,6 +1690,48 @@
       var o = el("option", null, w.label); o.value = w.id; sel.appendChild(o);
     });
     sel.disabled = list.length >= 9; $("simple-addbtn").disabled = list.length >= 9;
+  }
+  /* parents: drag a chip (by its grip or the chip itself) up or down the list to reorder */
+  function setupChipDrag(chip) {
+    var pid = null, startY = 0, dragging = false, order = null;
+    chip.addEventListener("pointerdown", function (e) {
+      if (e.target.closest("button") || pid !== null || (e.pointerType === "mouse" && e.button !== 0)) return;
+      pid = e.pointerId; startY = e.clientY; dragging = false;
+      if (chip.setPointerCapture) { try { chip.setPointerCapture(pid); } catch (x) { /* ignore */ } }
+    });
+    chip.addEventListener("pointermove", function (e) {
+      if (e.pointerId !== pid) return;
+      if (!dragging && Math.abs(e.clientY - startY) < 6) return;
+      if (!dragging) { dragging = true; order = simpleIds(); chip.classList.add("dragging"); }
+      e.preventDefault();
+      var box = $("simple-words"), chips = [].slice.call(box.querySelectorAll(".simple-chip"));
+      var target = null;
+      chips.forEach(function (c) {
+        if (c === chip) return;
+        var r = c.getBoundingClientRect();
+        if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) target = c;
+      });
+      if (!target && chips.length) {   // between rows: pick the nearest chip on that row
+        var best = 1e9;
+        chips.forEach(function (c) { if (c === chip) return; var r = c.getBoundingClientRect(); if (e.clientY >= r.top && e.clientY <= r.bottom) { var dd = Math.abs(e.clientX - (r.left + r.width / 2)); if (dd < best) { best = dd; target = c; } } });
+      }
+      if (!target) return;
+      var from = order.indexOf(chip.getAttribute("data-sid")), to = order.indexOf(target.getAttribute("data-sid"));
+      if (from < 0 || to < 0 || from === to) return;
+      order.splice(from, 1); order.splice(to, 0, chip.getAttribute("data-sid"));
+      var byId = {}; chips.forEach(function (c) { byId[c.getAttribute("data-sid")] = c; });
+      order.forEach(function (id, i) { byId[id].style.order = String(i); });
+    });
+    function end(e) {
+      if (e.pointerId !== pid) return;
+      pid = null;
+      if (!dragging) return;
+      dragging = false; chip.classList.remove("dragging");
+      if (order && order.join("|") !== simpleIds().join("|")) saveSimpleOrder(order);
+      renderSimpleSettings();
+    }
+    chip.addEventListener("pointerup", end);
+    chip.addEventListener("pointercancel", end);
   }
   function closeSettings() { $("settings").hidden = true; render(); }
   function fillVoiceSelect() {
@@ -1595,7 +1762,7 @@
     $("set-contrast").value = settings.contrast || "normal"; $("set-textsize").value = settings.textSize || "normal";
     $("set-boardcolor").value = settings.boardColor || "dark"; $("set-buttonlook").value = settings.buttonLook || "classic"; $("set-prediction").checked = !!settings.prediction;
     $("set-sayletters").checked = !!settings.sayLetters; $("set-highlight").checked = !!settings.highlight;
-    $("set-simple").checked = settings.simpleMode === true; renderSimpleSettings();
+    $("set-simple").checked = settings.simpleMode === true; $("set-simplemove").checked = settings.simpleMove !== false; renderSimpleSettings();
     $("set-returnhome").checked = !!settings.returnHome; $("set-triple").checked = !!settings.gateTripleTap;
     $("set-log").checked = !!settings.logEnabled; $("set-allvoices").checked = !!settings.allVoices;
     $("set-tapguard").value = String(settings.tapGuardMs);
@@ -1652,6 +1819,7 @@
       b.addEventListener("click", function () { pickLevel(b.getAttribute("data-level")); });
     });
     bindShare();
+    $("set-simplemove").addEventListener("change", function () { settings.simpleMove = this.checked; saveSettings(); });
     $("set-simple").addEventListener("change", function () {
       settings.simpleMode = this.checked; saveSettings(); stopAll(); simpleWord = "";
     });

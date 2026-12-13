@@ -1,7 +1,7 @@
 # Word Board
 
 **A free talking word board (AAC) for iPad. No account, no app store, no tracking.**
-Version **1.7.0**.
+Version **1.7.1**.
 
 ## Start today (2 minutes)
 
@@ -31,7 +31,12 @@ turns the board into **one page of nine big buttons** (more, help, all done, mil
 please, thank you). A tap says the word and shows it in big letters at the top, replacing the
 last one. There is no message bar, no tabs, no folders and nothing to navigate; the gear still
 opens parent settings with the usual 2-second hold. Parents can pick up to nine words from the
-whole vocabulary. It follows the Look settings (Button look, contrast, text size). Off by default.
+whole vocabulary. Since 1.7.1 she can also **move the buttons herself**: holding one for about
+half a second lifts it, and dragging it onto another spot moves it there (the others shift
+along). The new order is saved. A hold that lifts a button but doesn't move it says nothing
+when she lets go. Parent settings → Simple mode → *Let her move the buttons* turns this off
+(on by default), and parents can reorder the list there by dragging a word or with the ↑ ↓
+arrows. It follows the Look settings (Button look, contrast, text size). Off by default.
 
 **Share it.** Parent settings → *Share Word Board* has a share button, a copy-link button and a
 QR code. (Sharing is only in parent settings, never on the child's board.)
@@ -43,7 +48,7 @@ QR code. (Sharing is only in parent settings, never on the child's board.)
 **Privacy.** No accounts, no analytics, no tracking, no ads. Everything stays on the device;
 nothing leaves it unless you send it yourself (for example, an email you write).
 
-*Want your own copy to change?* Fork the repo and follow [docs/SETUP.md](docs/SETUP.md).
+*Want your own copy to change?* Fork the repo and follow [docs/SETUP.md](https://github.com/neuresthetics/anova_language_dev_public/blob/main/docs/SETUP.md) in the public repo.
 
 ---
 
