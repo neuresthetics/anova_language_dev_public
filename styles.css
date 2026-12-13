@@ -496,3 +496,19 @@ body.simple .grid.simple .cell.btn { border-radius: 22px; }
 .simple-words { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
 .simple-chip { display: inline-flex; align-items: center; gap: 8px; padding: 6px 6px 6px 12px; border-radius: 999px; border: 2px solid rgba(0,0,0,0.5); color: #000; font-size: 17px; font-weight: 700; }
 .simple-x { border: 0; background: rgba(0,0,0,0.15); color: #000; border-radius: 50%; width: 28px; height: 28px; font-size: 14px; cursor: pointer; }
+
+/* 1.7.1 Simple mode: hold to lift, drag to move */
+body.simple .grid.simple .cell.btn { touch-action: none; -webkit-touch-callout: none; }
+body.simple .grid.simple .cell.btn.simple-slot { opacity: 0.35; filter: none; outline: 4px dashed #FFE14D; outline-offset: -4px; }
+.simple-ghost {
+  position: fixed !important; z-index: 20; margin: 0 !important; pointer-events: none;
+  transform: translate(-50%, -50%) scale(1.08);
+  box-shadow: 0 14px 30px rgba(0, 0, 0, 0.65), 0 0 0 5px #FFE14D;
+  outline: none !important;
+}
+body.simple .grid.simple .cell.btn.simple-landed { outline: 5px solid #FFE14D; outline-offset: -2px; }
+.simple-chip { touch-action: none; cursor: grab; }
+.simple-chip.dragging { outline: 3px solid #0b5; box-shadow: 0 6px 14px rgba(0,0,0,0.35); }
+.simple-grip { opacity: 0.55; font-size: 15px; margin-right: -2px; }
+.simple-mv { border: 0; background: rgba(0,0,0,0.15); color: #000; border-radius: 50%; width: 30px; height: 30px; font-size: 16px; cursor: pointer; }
+.simple-mv:disabled { opacity: 0.3; cursor: default; }

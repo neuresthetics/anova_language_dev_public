@@ -248,6 +248,7 @@ async function main() {
     await regress156(browser, check, wait);
     await regress160(browser, check, wait);
     await regress170(browser, check, wait);
+    await regress171(browser, check, wait);
   } finally {
     await browser.close();
     server.close();
@@ -742,6 +743,159 @@ async function regress170(browser, check, wait) {
   p = await fresh({ levelsVersion: 2, wordsShown: "full", buttonLook: "chunky", sayLetters: true });
   s = await board(p);
   check(!s.simple && s.labels.length > 50, "1.7: a 1.6.0 setup upgrades to the normal board");
+  await p.close();
+}
+
+/* ==== 1.7.1: Simple mode, hold to lift and drag to move ==== */
+async function regress171(browser, check, wait) {
+  const DEF = "more,help,all done,milk,water,yes,no,please,thank you";
+  async function fresh(saved, o) {
+    o = o || {};
+    const p = await browser.newPage();
+    p.setDefaultTimeout(15000);
+    await p.setViewport({ width: o.w || 1180, height: o.h || 820, hasTouch: true, isMobile: true });
+    await p.setUserAgent("Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1");
+    p.on("pageerror", function (e) { check(false, "page error " + e.message); });
+    await p.evaluateOnNewDocument(function () {
+      window.__spoken = [];
+      var fake = { speaking: false, pending: false, paused: false, getVoices: function () { return []; }, addEventListener: function () {}, cancel: function () {}, resume: function () {},
+        speak: function (u) { window.__spoken.push(String(u && u.text || "")); setTimeout(function () { if (u.onend) u.onend(); }, 0); } };
+      window.SpeechSynthesisUtterance = function (t) { this.text = t; };
+      try { Object.defineProperty(window, "speechSynthesis", { configurable: true, get: function () { return fake; } }); } catch (e) {}
+    });
+    await p.goto("http://127.0.0.1:" + port + "/", { waitUntil: "domcontentloaded" });
+    await p.evaluate(function (s) { localStorage.clear(); localStorage.setItem("wb.settings", JSON.stringify(s)); }, saved);
+    await p.reload({ waitUntil: "domcontentloaded" });
+    await p.waitForFunction(function () { return window.WB && document.querySelector("#board .cell"); });
+    await wait(300);
+    p.__cdp = await p.target().createCDPSession();
+    return p;
+  }
+  const visOrder = function (a, b) { const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect(); return Math.abs(ra.top - rb.top) > 8 ? ra.top - rb.top : ra.left - rb.left; };
+  const T = function (p, type, x, y) { return p.__cdp.send("Input.dispatchTouchEvent", { type: type, touchPoints: type === "touchEnd" ? [] : [{ x: x, y: y }] }); };
+  const center = function (p, sel) {
+    return p.evaluate(function (sel) {
+      let e = sel.charAt(0) === "#" ? document.querySelector(sel) : [].find.call(document.querySelectorAll("#board .grid.simple .cell.btn"), function (x) { return x.getAttribute("aria-label") === sel; });
+      const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    }, sel);
+  };
+  const order = function (p) { return p.evaluate(function () { return [].map.call(document.querySelectorAll("#board .grid.simple .cell.btn"), function (b) { return b; }).sort(function (a, b) { const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect(); return Math.abs(ra.top - rb.top) > 8 ? ra.top - rb.top : ra.left - rb.left; }).map(function (b) { return b.getAttribute("aria-label"); }).join(","); }); };
+  const saved = function (p) { return p.evaluate(function () { return JSON.parse(localStorage.getItem("wb.settings")).simpleWords; }); };
+  const spoken = function (p) { return p.evaluate(function () { return window.__spoken.slice(); }); };
+  async function tapT(p, lab) { const c = await center(p, lab); await T(p, "touchStart", c.x, c.y); await wait(70); await T(p, "touchEnd"); await wait(150); }
+  async function dragT(p, from, to, o) {
+    o = o || {};
+    const a = await center(p, from), z = typeof to === "string" ? await center(p, to) : to;
+    await T(p, "touchStart", a.x, a.y); await wait(o.hold == null ? 650 : o.hold);
+    const steps = 10;
+    for (let i = 1; i <= steps; i++) { await T(p, "touchMove", a.x + (z.x - a.x) * i / steps, a.y + (z.y - a.y) * i / steps); await wait(25); }
+    if (o.cancel) await p.__cdp.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] });
+    else await T(p, "touchEnd");
+    await wait(350);
+  }
+  const clip = function (p) {
+    return p.evaluate(function () {
+      const btns = [].slice.call(document.querySelectorAll("#board .grid.simple .cell.btn"));
+      return btns.filter(function (b) { const l = b.querySelector(".lbl"); if (!l || b.classList.contains("piconly")) return false; const r = l.getBoundingClientRect(), x = b.getBoundingClientRect(); return r.bottom > x.bottom + 1 || r.top < x.top - 1 || r.left < x.left - 1 || r.right > x.right + 1 || r.bottom > innerHeight; }).length +
+        document.querySelectorAll(".simple-ghost").length;
+    });
+  };
+
+  /* default: moving is allowed; a drag with real touch reorders, saves, survives a reload */
+  let p = await fresh({ levelsVersion: 2, wordsShown: "starter", simpleMode: true, buttonLook: "chunky", tapGuardMs: 400 });
+  check(await p.evaluate(function () { return window.WB.settings.simpleMove === true; }), "1.7.1: 'Let her move the buttons' is on by default");
+  check((await order(p)) === DEF, "1.7.1: starts in the usual order");
+  await dragT(p, "milk", "more");
+  let o1 = await order(p), sv = await saved(p);
+  check(o1 === "milk,more,help,all done,water,yes,no,please,thank you", "1.7.1: dragging milk onto more moves it there and the others shift along (" + o1 + ")");
+  check(Array.isArray(sv) && sv.join(",") === "milk,more,help,all-done,water,yes,no,please,thank-you", "1.7.1: the new order is saved to settings.simpleWords (" + JSON.stringify(sv) + ")");
+  check((await spoken(p)).length === 0, "1.7.1: a drag says nothing (" + (await spoken(p)).join("|") + ")");
+  check((await clip(p)) === 0, "1.7.1: no clipped text and no leftover lifted button after reordering");
+  const sc = await p.evaluate(function () { return { sw: document.documentElement.scrollWidth, iw: innerWidth, sh: document.documentElement.scrollHeight, ih: innerHeight, scale: visualViewport.scale }; });
+  check(sc.sw <= sc.iw && sc.sh <= sc.ih && sc.scale === 1, "1.7.1: no page scroll or zoom from dragging (" + JSON.stringify(sc) + ")");
+  await p.reload({ waitUntil: "domcontentloaded" });
+  await p.waitForFunction(function () { return window.WB && document.querySelector("#board .cell"); });
+  await wait(300);
+  check((await order(p)) === o1, "1.7.1: the new order is still there after reopening the app (" + await order(p) + ")");
+  /* drag it back the other way (later position) */
+  await dragT(p, "milk", "water");
+  check((await order(p)) === "more,help,all done,water,milk,yes,no,please,thank you", "1.7.1: dragging to a later place works too (" + await order(p) + ")");
+  /* a quick tap still speaks and shows the word */
+  await wait(500);
+  await tapT(p, "milk");
+  check((await spoken(p)).join("|") === "milk" && (await p.$eval("#simple-word", function (e) { return e.textContent; })) === "milk", "1.7.1: a quick tap still says and shows the word (" + (await spoken(p)).join("|") + ")");
+  /* tapGuardMs still applies to the same button */
+  await tapT(p, "milk");
+  check((await spoken(p)).length === 1, "1.7.1: a repeat tap within tapGuardMs is ignored (" + (await spoken(p)).join("|") + ")");
+  /* hold without moving: lifts, and says nothing on release (no late or doubled word) */
+  await wait(600);
+  let c = await center(p, "yes");
+  await T(p, "touchStart", c.x, c.y); await wait(800);
+  const liftedNow = await p.evaluate(function () { return document.querySelectorAll(".simple-ghost").length; });
+  await T(p, "touchEnd"); await wait(200);
+  check(liftedNow === 1, "1.7.1: holding about half a second lifts the button");
+  check((await spoken(p)).length === 1 && (await p.evaluate(function () { return document.querySelectorAll(".simple-ghost").length; })) === 0, "1.7.1: letting go of a lifted button without moving says nothing and puts it back (" + (await spoken(p)).join("|") + ")");
+  /* a hold shorter than the lift is still just a tap */
+  await wait(600);
+  c = await center(p, "no");
+  await T(p, "touchStart", c.x, c.y); await wait(300); await T(p, "touchEnd"); await wait(150);
+  check((await spoken(p)).slice(-1)[0] === "no", "1.7.1: a press held less than half a second still says the word");
+  /* the gear still needs its 2 s hold */
+  await p.evaluate(function () { const g = document.getElementById("gear"), r = g.getBoundingClientRect(); window.__g = { bubbles: true, cancelable: true, clientX: r.left + 5, clientY: r.top + 5, pointerId: 5, pointerType: "touch", button: 0, isPrimary: true }; g.dispatchEvent(new PointerEvent("pointerdown", window.__g)); });
+  await wait(300);
+  await p.evaluate(function () { document.getElementById("gear").dispatchEvent(new PointerEvent("pointerup", window.__g)); });
+  const q = await p.evaluate(function () { return document.getElementById("settings").hidden; });
+  await p.evaluate(function () { document.getElementById("gear").dispatchEvent(new PointerEvent("pointerdown", window.__g)); });
+  await wait(2200);
+  check(q && await p.evaluate(function () { return !document.getElementById("settings").hidden; }), "1.7.1: the gear still ignores a quick tap and opens settings after a 2 s hold");
+  await p.evaluate(function () { document.getElementById("gear").dispatchEvent(new PointerEvent("pointerup", window.__g)); });
+
+  /* settings list: arrows and dragging reorder, and the board follows */
+  let chips = await p.evaluate(function () { return [].map.call(document.querySelectorAll("#simple-words .simple-chip"), function (x) { return x; }).sort(function (a, b) { const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect(); return Math.abs(ra.top - rb.top) > 8 ? ra.top - rb.top : ra.left - rb.left; }).map(function (x) { return x.getAttribute("data-sid"); }).join(","); });
+  await p.evaluate(function () { document.querySelector('#simple-words [data-sid="thank-you"] .simple-mv[aria-label="Move thank you earlier"]').click(); });
+  chips = await p.evaluate(function () { return [].map.call(document.querySelectorAll("#simple-words .simple-chip"), function (x) { return x; }).sort(function (a, b) { const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect(); return Math.abs(ra.top - rb.top) > 8 ? ra.top - rb.top : ra.left - rb.left; }).map(function (x) { return x.getAttribute("data-sid"); }).join(","); });
+  check(/please,thank-you/.test(chips) === false && chips.split(",").indexOf("thank-you") === chips.split(",").indexOf("please") - 1, "1.7.1: the ↑ arrow moves a word earlier in settings (" + chips + ")");
+  // drag the first chip onto the last chip
+  const cc = await p.evaluate(function () { const a = document.querySelectorAll("#simple-words .simple-chip"); const r0 = a[0].getBoundingClientRect(), r1 = a[a.length - 1].getBoundingClientRect(); return { a: { x: r0.left + 20, y: r0.top + r0.height / 2 }, z: { x: r1.left + r1.width / 2, y: r1.top + r1.height / 2 }, first: a[0].getAttribute("data-sid") }; });
+  await T(p, "touchStart", cc.a.x, cc.a.y);
+  for (let i = 1; i <= 10; i++) { await T(p, "touchMove", cc.a.x + (cc.z.x - cc.a.x) * i / 10, cc.a.y + (cc.z.y - cc.a.y) * i / 10); await wait(25); }
+  await T(p, "touchEnd"); await wait(200);
+  chips = await p.evaluate(function () { return [].map.call(document.querySelectorAll("#simple-words .simple-chip"), function (x) { return x; }).sort(function (a, b) { const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect(); return Math.abs(ra.top - rb.top) > 8 ? ra.top - rb.top : ra.left - rb.left; }).map(function (x) { return x.getAttribute("data-sid"); }); });
+  check(chips[chips.length - 1] === cc.first && (await saved(p)).join(",") === chips.join(","), "1.7.1: dragging a word in the settings list reorders it and saves (" + chips.join(",") + ")");
+  await p.evaluate(function () { document.getElementById("set-close").click(); }); await wait(300);
+  const boardIds = await p.evaluate(function () { return [].map.call(document.querySelectorAll("#board .grid.simple .cell.btn"), function (b) { return b; }).sort(function (a, b) { const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect(); return Math.abs(ra.top - rb.top) > 8 ? ra.top - rb.top : ra.left - rb.left; }).map(function (b) { return b.getAttribute("data-sid"); }).join(","); });
+  check(boardIds === chips.join(","), "1.7.1: the board shows the order set in settings");
+  await p.close();
+
+  /* lock: "Let her move the buttons" off -> hold does nothing (no lift, order stays, a long press still says the word like before) */
+  p = await fresh({ levelsVersion: 2, simpleMode: true, simpleMove: false, tapGuardMs: 0 });
+  await dragT(p, "milk", "more");
+  check((await order(p)) === DEF && (await saved(p)) === null, "1.7.1: with moving off, a hold and drag does not move anything (" + await order(p) + ")");
+  c = await center(p, "help");
+  await T(p, "touchStart", c.x, c.y); await wait(800);
+  const noLift = await p.evaluate(function () { return document.querySelectorAll(".simple-ghost").length; });
+  await T(p, "touchEnd"); await wait(150);
+  check(noLift === 0 && (await spoken(p)).slice(-1)[0] === "help" && (await spoken(p)).filter(function (x) { return x === "help"; }).length === 1, "1.7.1: with moving off, nothing lifts and a long press says the word once, as in 1.7.0 (" + (await spoken(p)).join("|") + ")");
+  await p.evaluate(function () { window.WB.openSettings(); });
+  check(await p.evaluate(function () { return document.getElementById("set-simplemove").checked === false; }), "1.7.1: settings shows the switch off");
+  await p.evaluate(function () { const k = document.getElementById("set-simplemove"); k.checked = true; k.dispatchEvent(new Event("change")); document.getElementById("set-close").click(); });
+  await wait(300);
+  await dragT(p, "milk", "more");
+  check(await p.evaluate(function () { return JSON.parse(localStorage.getItem("wb.settings")).simpleMove === true; }) && (await order(p)) !== DEF, "1.7.1: turning moving back on in settings is saved and lets her move buttons again");
+  await p.close();
+
+  /* portrait, and a parent-chosen list: reorder, no clipping */
+  for (const [name, w, h, extra] of [["portrait", 820, 1180, {}], ["landscape 6 words", 1180, 820, { simpleWords: ["more", "help", "all-done", "milk", "water", "yes"] }], ["portrait pebble + larger", 820, 1180, { buttonLook: "pebble", textSize: "larger" }]]) {
+    p = await fresh(Object.assign({ levelsVersion: 2, simpleMode: true, tapGuardMs: 0 }, extra), { w: w, h: h });
+    await dragT(p, "yes", "more");
+    const oo = await order(p);
+    check(oo.split(",")[0] === "yes" && (await clip(p)) === 0 && (await saved(p))[0] === "yes", "1.7.1 " + name + ": reordering works and nothing is clipped (" + oo + ")");
+    await p.close();
+  }
+  /* a cancelled drag (e.g. the system interrupts the touch) keeps a sensible order */
+  p = await fresh({ levelsVersion: 2, simpleMode: true });
+  await dragT(p, "milk", "more", { cancel: true });
+  check((await order(p)).split(",").length === 9 && (await clip(p)) === 0, "1.7.1: an interrupted drag leaves the board whole (" + await order(p) + ")");
   await p.close();
 }
 
