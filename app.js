@@ -10,7 +10,7 @@
    imported pack (fallback), are stored on this device only (IndexedDB) and merged on top. */
 (function () {
   "use strict";
-  var APP_VERSION = "1.6.0";
+  var APP_VERSION = "1.7.0";
   var SHARE_URL = "https://neuresthetics.github.io/anova_language_dev_public/";
   var FEEDBACK_EMAIL = "neuresthetics@gmail.com";
   var LS = { settings: "wb.settings", hidden: "wb.hidden", log: "wb.log", custom: "wb.custom" };
@@ -38,6 +38,8 @@
     textSize: "normal",      // normal | large | larger
     boardColor: "dark",      // dark | light | blue
     bigButtons: false,       // "Starter (big buttons)": same words and order, empty rows/columns closed up
+    simpleMode: false,       // 1.7: Simple mode, one page of big buttons (parent settings only)
+    simpleWords: null,       // ids chosen for Simple mode (up to 9); null = the usual first signed words
     buttonLook: "classic"    // 1.6: classic | chunky | tint | pebble (surface only; positions never change)
   };
   /* Letter NAMES as the voice should say them (a lone "A" can come out as "uh", and
@@ -104,6 +106,10 @@
   var settings = Object.assign({}, DEFAULT_SETTINGS, readJSON(LS.settings, {}));
   // 1.6: setups saved before button looks (or with an unknown look) keep the classic buttons
   if (["classic", "chunky", "tint", "pebble"].indexOf(settings.buttonLook) < 0) settings.buttonLook = "classic";
+  // 1.7: Simple mode is off unless a parent turned it on; its word list must be a short list of ids
+  settings.simpleMode = settings.simpleMode === true;
+  if (!Array.isArray(settings.simpleWords)) settings.simpleWords = null;
+  else settings.simpleWords = settings.simpleWords.filter(function (x) { return typeof x === "string"; }).slice(0, 9);
   /* 1.5.4: letters are said by name when typed. Saved settings from before this carry the old
      "off" default, so turn it on once; a parent can still switch it off afterwards. */
   if (!settings.migrated154) { settings.sayLetters = true; settings.migrated154 = true; try { localStorage.setItem(LS.settings, JSON.stringify(settings)); } catch (e) { /* private mode */ } }
@@ -373,6 +379,7 @@
       // words shorter than "more" are sized like "more", so short and 4-letter words match
       var ref = textW("more", fam);
       var eh1 = 0.37 * es, eh2 = 0.31 * es;
+      if (b.closest(".grid.simple")) { eh1 *= 1.22; eh2 *= 1.18; }   // 1.7 Simple mode: bigger pictures
       var size = Math.min(100 * usable / Math.max(ref, textW(text, fam)), H * (pic ? Math.min(0.36 * ts, (0.9 - eh1) / 1.08) : Math.min(0.5 * ts, 0.85))), two = false;
       if (words.length > 1) {
         var widest = Math.max.apply(null, words.map(function (w) { return Math.max(ref, textW(w, fam)); }));
@@ -773,6 +780,15 @@
     lastBoardKey = boardKey;
     var board = $("board"); board.textContent = "";
     $("page-title").style.fontSize = "";
+    var simple = settings.simpleMode === true;
+    if (document.body.classList.contains("simple") !== simple) { document.body.classList.toggle("simple", simple); simpleWord = ""; }
+    if (simple) {   // 1.7 Simple mode: one page, no tabs, no message bar, nothing to navigate
+      state.view = "words"; state.page = "home"; state.pathId = null; state.pathPicks = []; state.pathStep = 0;
+      $("page-title").textContent = "";
+      renderSimple(board); showSimpleWord(simpleWord);
+      fitLabels(board);
+      return;
+    }
     var pathsNav = $("nav-paths");
     if (pathsNav && settings.pathsShowTab === false && state.view === "paths") {
       state.pathId = null; state.pathPicks = []; state.pathStep = 0;
@@ -796,6 +812,61 @@
     renderMsg();
     var pm = board.querySelector(".path-menu"); if (pm) layoutPathMenu(pm, pm.children.length);   // now it has a size
     fitLabels(board);
+  }
+  /* ---------- Simple mode (1.7): one page of big buttons; a tap says the word and shows it big ---------- */
+  var SIMPLE_DEFAULT = ["more", "help", "all-done", "milk", "water", "yes", "no", "please", "thank-you"];
+  var simpleWord = "";
+  function vocabulary() {   // every real word once (home-page version first), for the parent's picker
+    var seen = {}, out = [];
+    config.words.slice().sort(function (x, y) { return (x.page === "home" ? 0 : 1) - (y.page === "home" ? 0 : 1); }).forEach(function (w) {
+      var k = String(w.label).toLowerCase();
+      if (w.type === "folder" || w.ending || seen[k]) return;
+      seen[k] = true; out.push(w);
+    });
+    return out.sort(function (x, y) { return String(x.label).toLowerCase() < String(y.label).toLowerCase() ? -1 : 1; });
+  }
+  function simpleList() {
+    var byId = {}; config.words.forEach(function (w) { byId[w.id] = w; });
+    function pick(ids) { return ids.map(function (id) { return byId[id]; }).filter(function (w) { return w && w.type !== "folder" && !w.ending; }).slice(0, 9); }
+    var l = settings.simpleWords && settings.simpleWords.length ? pick(settings.simpleWords) : [];
+    if (!l.length) l = pick(SIMPLE_DEFAULT);
+    if (!l.length) l = vocabulary().filter(function (w) { return w.page === "home" && wordLevel(w) === 1; }).slice(0, 9);
+    return l;
+  }
+  function simpleGrid(n) {   // calm grid: 3x3 for nine; fewer words get fewer, bigger buttons
+    var land = innerWidth > innerHeight, rows, cols;
+    if (land) { rows = n <= 3 ? 1 : n <= 8 ? 2 : 3; cols = Math.ceil(n / rows); }
+    else { cols = n <= 2 ? 1 : n <= 8 ? 2 : 3; rows = Math.ceil(n / cols); }
+    return { rows: rows, cols: cols };
+  }
+  function renderSimple(board) {
+    var list = simpleList(), sz = simpleGrid(list.length);
+    var g = el("div", "grid simple");
+    g.style.gridTemplateColumns = "repeat(" + sz.cols + ", minmax(0, 1fr))";
+    g.style.gridTemplateRows = "repeat(" + sz.rows + ", minmax(0, 1fr))";
+    list.forEach(function (w) { g.appendChild(wordButton(w, simpleSay)); });
+    board.appendChild(g);
+  }
+  function simpleSay(w) {
+    simpleWord = caseWord(w.label); showSimpleWord(simpleWord);
+    logUse(w.label);
+    talk([tokenFromWord(w)], [0], { hl: function () {} });
+  }
+  /* a resize / rotation: redraw Simple mode only if its grid shape changed, else just refit text */
+  function refitSimple() {
+    if (!document.body.classList.contains("simple")) return false;
+    var g = $("board").querySelector(".grid.simple"), sz = simpleGrid(simpleList().length);
+    if (!g || g.style.gridTemplateColumns.indexOf("repeat(" + sz.cols + ",") !== 0 || g.style.gridTemplateRows.indexOf("repeat(" + sz.rows + ",") !== 0) { render(); return true; }
+    fitLabels($("board")); fitSimpleWord(); return true;
+  }
+  function showSimpleWord(text) { var d = $("simple-word"); if (!d) return; d.textContent = text || ""; fitSimpleWord(); }
+  function fitSimpleWord() {
+    var d = $("simple-word"); if (!d || !document.body.classList.contains("simple")) return;
+    var t = d.textContent; if (!t) { d.style.fontSize = ""; return; }
+    var cs = getComputedStyle(d), W = d.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - 8,
+        H = d.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom) - 8;
+    if (W <= 0 || H <= 0) return;
+    d.style.fontSize = Math.floor(Math.min(H * 0.8, 100 * W / textW(t, cs.fontFamily))) + "px";
   }
   /* Big buttons: Starter, or a Custom board made from Starter (hiding one word keeps big buttons). */
   function bigOn() { var m = wordsShownMode(); return !!settings.bigButtons && (m === "starter" || (m === "custom" && currentLevel() === 1)); }
@@ -839,7 +910,7 @@
     if (item.emoji) return el("span", "emo", item.emoji);
     return null;
   }
-  function wordButton(w) {
+  function wordButton(w, onPick) {
     var b = el("button", "cell btn t-" + (w.type || "noun") + (w.ending ? " ending" : "")); b.type = "button";
     if (w.ending) b.setAttribute("data-ending", w.ending);
     var pic = picFor(w);
@@ -847,6 +918,7 @@
     b.appendChild(el("span", "lbl", caseWord(w.label)));
     if (pic && showMode() === "pic") b.classList.add("piconly");
     b.setAttribute("aria-label", w.label + (w.type === "folder" ? " folder" : ""));
+    if (onPick) { onTap(b, "w:" + w.id, function () { flashTapped(b); onPick(w); }); return b; }
     onTap(b, "w:" + w.id, function () {
       flashTapped(b);
       if (w.type === "folder") { stopAll(); state.page = w.target; render(); return; }
@@ -1471,6 +1543,29 @@
     fillVoiceSelect(); syncSettingsUI(); renderPackInfo(); renderVisibility(); renderStoryEditor();
     $("log-out").textContent = "";
   }
+  function renderSimpleSettings() {
+    var box = $("simple-words"); if (!box) return;
+    box.textContent = "";
+    var list = simpleList();
+    list.forEach(function (w) {
+      var chip = el("span", "simple-chip t-" + (w.type || "noun"));
+      chip.appendChild(el("span", null, (w.emoji ? w.emoji + " " : "") + w.label));
+      var x = el("button", "simple-x", "\u2715"); x.type = "button"; x.setAttribute("aria-label", "Remove " + w.label);
+      x.addEventListener("click", function () {
+        if (list.length <= 1) return;
+        settings.simpleWords = list.filter(function (v) { return v !== w; }).map(function (v) { return v.id; }); saveSettings(); renderSimpleSettings();
+      });
+      chip.appendChild(x); box.appendChild(chip);
+    });
+    var sel = $("simple-add"); sel.textContent = "";
+    var have = {}; list.forEach(function (w) { have[w.id] = true; });
+    var o0 = el("option", null, list.length >= 9 ? "(9 words is the most)" : "choose a word…"); o0.value = ""; sel.appendChild(o0);
+    vocabulary().forEach(function (w) {
+      if (have[w.id]) return;
+      var o = el("option", null, w.label); o.value = w.id; sel.appendChild(o);
+    });
+    sel.disabled = list.length >= 9; $("simple-addbtn").disabled = list.length >= 9;
+  }
   function closeSettings() { $("settings").hidden = true; render(); }
   function fillVoiceSelect() {
     var sel = $("set-voice"); if (!sel) return;
@@ -1500,6 +1595,7 @@
     $("set-contrast").value = settings.contrast || "normal"; $("set-textsize").value = settings.textSize || "normal";
     $("set-boardcolor").value = settings.boardColor || "dark"; $("set-buttonlook").value = settings.buttonLook || "classic"; $("set-prediction").checked = !!settings.prediction;
     $("set-sayletters").checked = !!settings.sayLetters; $("set-highlight").checked = !!settings.highlight;
+    $("set-simple").checked = settings.simpleMode === true; renderSimpleSettings();
     $("set-returnhome").checked = !!settings.returnHome; $("set-triple").checked = !!settings.gateTripleTap;
     $("set-log").checked = !!settings.logEnabled; $("set-allvoices").checked = !!settings.allVoices;
     $("set-tapguard").value = String(settings.tapGuardMs);
@@ -1556,6 +1652,16 @@
       b.addEventListener("click", function () { pickLevel(b.getAttribute("data-level")); });
     });
     bindShare();
+    $("set-simple").addEventListener("change", function () {
+      settings.simpleMode = this.checked; saveSettings(); stopAll(); simpleWord = "";
+    });
+    $("simple-addbtn").addEventListener("click", function () {
+      var id = $("simple-add").value; if (!id) return;
+      var ids = simpleList().map(function (w) { return w.id; });
+      if (ids.length >= 9 || ids.indexOf(id) >= 0) return;
+      ids.push(id); settings.simpleWords = ids; saveSettings(); renderSimpleSettings();
+    });
+    $("simple-reset").addEventListener("click", function () { settings.simpleWords = null; saveSettings(); renderSimpleSettings(); });
     $("set-levelfolders").addEventListener("change", function () { settings.levelInFolders = this.checked; saveSettings(); syncSettingsUI(); renderVisibility(); });
     [["set-prediction", "prediction"], ["set-sayletters", "sayLetters"], ["set-highlight", "highlight"],
      ["set-returnhome", "returnHome"], ["set-triple", "gateTripleTap"], ["set-log", "logEnabled"]].forEach(function (p) {
@@ -1889,7 +1995,7 @@
     // refit can measure the old (landscape) button size and keep the huge labels.
     // Refit whenever the board itself changes size, plus a few delayed passes after rotating.
     var rz = 0, rzT = [];
-    function refit() { cancelAnimationFrame(rz); rz = requestAnimationFrame(function () { var sl = $("board").querySelector(".story-list"); if (sl) layoutStoryList(sl, $("board")); var pm = $("board").querySelector(".path-menu"); if (pm) layoutPathMenu(pm, pm.children.length); fitLabels($("board")); }); }
+    function refit() { cancelAnimationFrame(rz); rz = requestAnimationFrame(function () { var sl = $("board").querySelector(".story-list"); if (sl) layoutStoryList(sl, $("board")); var pm = $("board").querySelector(".path-menu"); if (pm) layoutPathMenu(pm, pm.children.length); refitSimple() || fitLabels($("board")); }); }
     function refitSoon() { refit(); rzT.forEach(clearTimeout); rzT = [150, 400, 900].map(function (ms) { return setTimeout(refit, ms); }); }
     window.addEventListener("resize", refitSoon);
     window.addEventListener("orientationchange", refitSoon);
