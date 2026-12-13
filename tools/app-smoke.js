@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* Browser smoke for 1.5.4 + the 1.5.6 bug-check regressions + 1.6 button looks: word endings, leaving Paths, replaying a finished path,
+/* Browser smoke for 1.5.4 + the 1.5.6 bug-check regressions + 1.6 button looks + 1.7 Simple mode: word endings, leaving Paths, replaying a finished path,
    ABC letter names, hold-to-clear. Based on paths-smoke.js. Uses system Chrome via puppeteer-core.
    Does not hardcode the old pattern titles; it opens cards by id and
    checks the chrome buttons by their aria-labels.
@@ -247,6 +247,7 @@ async function main() {
     await page.close();
     await regress156(browser, check, wait);
     await regress160(browser, check, wait);
+    await regress170(browser, check, wait);
   } finally {
     await browser.close();
     server.close();
@@ -585,6 +586,163 @@ async function regress160(browser, check, wait) {
       await p.close();
     }
   }
+}
+
+/* ==== 1.7.0: Simple mode (one page of big buttons, big word display) ==== */
+async function regress170(browser, check, wait) {
+  const DEFAULT = ["more", "help", "all done", "milk", "water", "yes", "no", "please", "thank you"];
+  async function fresh(saved, o) {
+    o = o || {};
+    const p = await browser.newPage();
+    p.setDefaultTimeout(15000);
+    await p.setViewport({ width: o.w || 1180, height: o.h || 820 });
+    p.on("pageerror", function (e) { check(false, "page error " + e.message); });
+    await p.evaluateOnNewDocument(function () {
+      window.__spoken = [];
+      var fake = { speaking: false, pending: false, paused: false, getVoices: function () { return []; }, addEventListener: function () {}, cancel: function () {}, resume: function () {},
+        speak: function (u) { window.__spoken.push(String(u && u.text || "")); setTimeout(function () { if (u.onend) u.onend(); }, 0); } };
+      window.SpeechSynthesisUtterance = function (t) { this.text = t; };
+      try { Object.defineProperty(window, "speechSynthesis", { configurable: true, get: function () { return fake; } }); } catch (e) {}
+    });
+    await p.goto("http://127.0.0.1:" + port + "/", { waitUntil: "domcontentloaded" });
+    if (saved) await p.evaluate(function (s) { localStorage.clear(); localStorage.setItem("wb.settings", JSON.stringify(s)); }, saved);
+    await p.reload({ waitUntil: "domcontentloaded" });
+    await p.waitForFunction(function () { return window.WB && document.querySelector("#board .cell"); });
+    await wait(300);
+    return p;
+  }
+  const board = function (p) {
+    return p.evaluate(function () {
+      const vis = function (e) { return !!e && getComputedStyle(e).display !== "none" && e.getClientRects().length > 0; };
+      const btns = [].slice.call(document.querySelectorAll("#board .cell.btn"));
+      const bb = document.getElementById("board").getBoundingClientRect();
+      return {
+        simple: document.body.classList.contains("simple"),
+        labels: btns.map(function (b) { return b.getAttribute("aria-label"); }),
+        folders: btns.filter(function (b) { return b.classList.contains("t-folder") || b.classList.contains("ending"); }).length,
+        tabs: ["nav-home", "nav-kbd", "nav-paths"].map(function (id) { return vis(document.getElementById(id)); }),
+        bar: ["msg", "btn-speak", "btn-del", "btn-clear"].map(function (id) { return vis(document.getElementById(id)); }),
+        gear: vis(document.getElementById("gear")),
+        word: document.getElementById("simple-word").textContent,
+        wordVisible: vis(document.getElementById("simple-word")),
+        view: window.WB.state.view + ":" + window.WB.state.page,
+        cols: (document.querySelector("#board .grid") || { style: {} }).style.gridTemplateColumns,
+        over: btns.filter(function (b) { const l = b.querySelector(".lbl"); if (!l) return false; const r = l.getBoundingClientRect(), x = b.getBoundingClientRect(); return r.bottom > x.bottom + 1 || r.top < x.top - 1 || r.left < x.left - 1 || r.right > x.right + 1; }).length,
+        outside: btns.filter(function (b) { const r = b.getBoundingClientRect(); return r.left < bb.left - 1 || r.right > bb.right + 1 || r.bottom > innerHeight + 1; }).length,
+        minBtn: Math.min.apply(null, btns.map(function (b) { const r = b.getBoundingClientRect(); return Math.min(r.width, r.height); })),
+        wordFits: (function () { const d = document.getElementById("simple-word"); return d.scrollWidth <= d.clientWidth + 1 && d.scrollHeight <= d.clientHeight + 1; })()
+      };
+    });
+  };
+  const tapWord = async function (p, label) {
+    await p.evaluate(function (l) { [].forEach.call(document.querySelectorAll("[data-sm]"), function (x) { x.removeAttribute("data-sm"); }); const b = [].find.call(document.querySelectorAll("#board .cell.btn"), function (x) { return x.getAttribute("aria-label") === l; }); b.setAttribute("data-sm", "1"); }, label);
+    await tap(p, "[data-sm]");
+  };
+  const spoken = function (p) { return p.evaluate(function () { return window.__spoken.slice(); }); };
+
+  /* off by default, and nothing changes on the normal board */
+  let p = await fresh({ levelsVersion: 2, wordsShown: "full", tapGuardMs: 0 });
+  let s = await board(p);
+  check(!s.simple && s.tabs.every(Boolean) && s.bar.every(Boolean) && s.labels.length > 50 && !s.wordVisible, "1.7: Simple mode is off by default (normal board, tabs and message bar all there)");
+  check(await p.evaluate(function () { return window.WB.settings.simpleMode === false && !document.querySelector("#board .grid.simple") && !!document.getElementById("set-simple") && !document.getElementById("board").contains(document.getElementById("set-simple")); }), "1.7: the switch lives in parent settings, not on the board");
+  await tapWord(p, "go");   // something in the normal message bar to find again later
+  await wait(450);
+  const barBefore = await p.evaluate(function () { return window.WB.msg.tokens.map(function (t) { return t.text; }).join(" "); });
+  await p.evaluate(function () { window.WB.openSettings(); const c = document.getElementById("set-simple"); c.checked = true; c.dispatchEvent(new Event("change")); });
+  check(await p.evaluate(function () { return JSON.parse(localStorage.getItem("wb.settings")).simpleMode === true; }), "1.7: turning it on is saved on the device");
+  await p.evaluate(function () { document.getElementById("set-close").click(); });
+  await wait(300);
+  s = await board(p);
+  check(s.simple && s.labels.join("|") === DEFAULT.join("|"), "1.7: only the nine chosen buttons show (" + s.labels.join(",") + ")");
+  check(s.folders === 0, "1.7: no folders or word endings");
+  check(s.tabs.every(function (v) { return !v; }) && s.bar.every(function (v) { return !v; }), "1.7: tabs (home/abc/paths), message bar, speak/delete/clear are all hidden (" + s.tabs + " / " + s.bar + ")");
+  check(s.gear && s.wordVisible, "1.7: the gear stays reachable and the word display is there");
+  check(/^repeat\(3,/.test(s.cols), "1.7: nine words sit in a calm 3-column grid (" + s.cols + ")");
+  await tapWord(p, "milk");
+  await wait(100);
+  let sp = await spoken(p);
+  s = await board(p);
+  check(sp[sp.length - 1] === "milk" && s.word === "milk", "1.7: tapping milk says 'milk' and shows it big (" + sp.slice(-1) + " / " + s.word + ")");
+  const bigPx = await p.evaluate(function () { return parseFloat(getComputedStyle(document.getElementById("simple-word")).fontSize); });
+  check(bigPx >= 60, "1.7: the word is shown in big letters (" + Math.round(bigPx) + " px)");
+  await wait(450);
+  await tapWord(p, "thank you");
+  await wait(100);
+  sp = await spoken(p); s = await board(p);
+  check(sp[sp.length - 1] === "thank you" && s.word === "thank you" && s.wordFits, "1.7: the next word replaces it, and the longest word fits (" + s.word + ")");
+  check(s.view === "words:home" && await p.evaluate(function (b) { return window.WB.msg.tokens.map(function (t) { return t.text; }).join(" ") === b; }, barBefore), "1.7: taps do not navigate or touch the normal message bar");
+  const tappables = await p.evaluate(function () {
+    return [].filter.call(document.querySelectorAll("#app button, #app [role=button]"), function (e) { return getComputedStyle(e).display !== "none" && e.getClientRects().length > 0; }).map(function (e) { return e.id || e.getAttribute("aria-label"); });
+  });
+  check(tappables.length === 10 && tappables.indexOf("gear") >= 0 && DEFAULT.every(function (w) { return tappables.indexOf(w) >= 0; }), "1.7: the only tappable things are the nine words and the gear (" + tappables.join(",") + ")");
+  await p.evaluate(function () { const g = document.getElementById("gear"), r = g.getBoundingClientRect(); window.__g = { bubbles: true, cancelable: true, clientX: r.left + 5, clientY: r.top + 5, pointerId: 5, pointerType: "touch", button: 0, isPrimary: true }; g.dispatchEvent(new PointerEvent("pointerdown", window.__g)); });
+  await wait(300);
+  await p.evaluate(function () { document.getElementById("gear").dispatchEvent(new PointerEvent("pointerup", window.__g)); });
+  check(await p.evaluate(function () { return document.getElementById("settings").hidden; }), "1.7: a quick tap on the gear does not open settings");
+  await p.evaluate(function () { document.getElementById("gear").dispatchEvent(new PointerEvent("pointerdown", window.__g)); });
+  await wait(2200);
+  check(await p.evaluate(function () { return !document.getElementById("settings").hidden; }), "1.7: holding the gear 2 s still opens parent settings");
+  await p.evaluate(function () { document.getElementById("gear").dispatchEvent(new PointerEvent("pointerup", window.__g)); });
+  await p.evaluate(function () { document.getElementById("set-close").click(); }); await wait(200);
+  await p.reload({ waitUntil: "domcontentloaded" });
+  await p.waitForFunction(function () { return window.WB && document.querySelector("#board .cell"); });
+  check((await board(p)).simple, "1.7: Simple mode is still on after reopening the app");
+  await p.evaluate(function () { window.WB.openSettings(); });
+  let chips = await p.evaluate(function () { return [].map.call(document.querySelectorAll("#simple-words .simple-chip"), function (c) { return c.textContent.replace(/[^a-z ]/gi, "").replace(/\s+/g, " ").trim(); }); });
+  check(chips.length === 9, "1.7: settings lists the nine words (" + chips.join(",") + ")");
+  await p.evaluate(function () { document.querySelector('#simple-words .simple-x[aria-label="Remove no"]').click(); });
+  check(await p.evaluate(function () { return document.querySelectorAll("#simple-words .simple-chip").length === 8 && !document.getElementById("simple-add").disabled; }), "1.7: a word can be removed");
+  const added = await p.evaluate(function () { const s = document.getElementById("simple-add"); const o = [].find.call(s.options, function (x) { return x.textContent === "dog"; }) || s.options[5]; s.value = o.value; document.getElementById("simple-addbtn").click(); return o.textContent; });
+  check(await p.evaluate(function () { return document.querySelectorAll("#simple-words .simple-chip").length === 9 && document.getElementById("simple-add").disabled && document.getElementById("simple-addbtn").disabled; }), "1.7: a word can be added from the vocabulary (" + added + "), and nine is the most");
+  await p.evaluate(function () { document.getElementById("set-close").click(); }); await wait(300);
+  s = await board(p);
+  check(s.labels.length === 9 && s.labels.indexOf("no") < 0 && s.labels.indexOf(added) >= 0, "1.7: the board shows the chosen words (" + s.labels.join(",") + ")");
+  await p.evaluate(function () { window.WB.openSettings(); document.getElementById("simple-reset").click(); });
+  await p.evaluate(function () { document.getElementById("set-close").click(); }); await wait(300);
+  check((await board(p)).labels.join("|") === DEFAULT.join("|"), "1.7: 'Back to the usual words' restores the nine");
+  await p.evaluate(function () { window.WB.msg.tokens.push({ text: "go", id: "go", typed: false }); });   // a message in the normal bar (kept while Simple mode is on)
+  await p.evaluate(function () { window.WB.openSettings(); const c = document.getElementById("set-simple"); c.checked = false; c.dispatchEvent(new Event("change")); });
+  await p.evaluate(function () { document.getElementById("set-close").click(); }); await wait(300);
+  s = await board(p);
+  check(!s.simple && s.tabs.every(Boolean) && s.bar.every(Boolean) && s.labels.length > 50 && !s.wordVisible, "1.7: turning it off restores the normal board (tabs, bar, all words)");
+  check(await p.evaluate(function () { return document.getElementById("msg").innerText.replace(/\s+/g, " ").trim() === "go"; }), "1.7: ...and the normal message she had is still in the bar");
+  await p.close();
+
+  for (const [name, w, h] of [["landscape", 1180, 820], ["portrait", 820, 1180]]) {
+    for (const look of ["classic", "chunky", "tint", "pebble"]) {
+      p = await fresh({ levelsVersion: 2, wordsShown: "starter", simpleMode: true, buttonLook: look }, { w: w, h: h });
+      await tapWord(p, "thank you"); await wait(100);
+      s = await board(p);
+      check(s.simple && s.labels.length === 9 && s.over === 0 && s.outside === 0 && s.wordFits && s.minBtn >= 150, "1.7 " + name + "/" + look + ": nine big buttons, no clipped text, smallest side " + Math.round(s.minBtn) + " px");
+      check(await p.evaluate(function (l) { return l === "classic" ? !/look-/.test(document.body.className) : document.body.classList.contains("look-" + l); }, look), "1.7 " + name + "/" + look + ": the Button look setting applies in Simple mode");
+      await p.close();
+    }
+    for (const [n, ids] of [[3, ["more", "help", "yes"]], [6, ["more", "help", "all-done", "milk", "water", "yes"]], [7, ["more", "help", "all-done", "milk", "water", "yes", "no"]]]) {
+      p = await fresh({ levelsVersion: 2, simpleMode: true, simpleWords: ids, buttonLook: "chunky" }, { w: w, h: h });
+      s = await board(p);
+      check(s.labels.length === n && s.over === 0 && s.outside === 0 && s.minBtn >= 150, "1.7 " + name + ": " + n + " words fit (" + s.cols + ", smallest side " + Math.round(s.minBtn) + " px)");
+      await p.close();
+    }
+  }
+  for (const extra of [{ contrast: "high", boardColor: "light" }, { textSize: "larger" }, { showMode: "pic" }, { showMode: "text" }]) {
+    p = await fresh(Object.assign({ levelsVersion: 2, simpleMode: true }, extra));
+    s = await board(p);
+    check(s.over === 0 && s.outside === 0 && s.labels.length === 9, "1.7: Simple mode with " + JSON.stringify(extra) + " has no clipped text");
+    await p.close();
+  }
+  p = await fresh({ levelsVersion: 2, simpleMode: true, tapGuardMs: 0 });
+  await tapWord(p, "milk"); await wait(100);
+  await p.setViewport({ width: 820, height: 1180 }); await wait(1100);
+  s = await board(p);
+  check(s.word === "milk" && s.labels.length === 9 && s.over === 0 && s.outside === 0, "1.7: rotating keeps the word and refits the buttons");
+  await p.close();
+  p = await fresh({ levelsVersion: 2, simpleMode: true, simpleWords: ["nope", 5, null] });
+  check((await board(p)).labels.join("|") === DEFAULT.join("|"), "1.7: a bad saved word list falls back to the usual words");
+  await p.close();
+  p = await fresh({ levelsVersion: 2, wordsShown: "full", buttonLook: "chunky", sayLetters: true });
+  s = await board(p);
+  check(!s.simple && s.labels.length > 50, "1.7: a 1.6.0 setup upgrades to the normal board");
+  await p.close();
 }
 
 main().catch(function (e) { console.error(e); process.exit(1); });

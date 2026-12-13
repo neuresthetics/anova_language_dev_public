@@ -20,6 +20,7 @@
 <body>
 <div id="app">
   <header id="bar">
+    <div id="simple-word" role="status" aria-live="polite"></div>
     <div id="msg" role="button" tabindex="0" aria-label="Message. Tap to speak it."></div>
     <button id="btn-speak" class="action speak" type="button" aria-label="Speak message"><span class="ico" aria-hidden="true">🔊</span><span class="txt">speak</span></button>
     <button id="btn-del" class="action del" type="button" aria-label="Delete last"><span class="ico" aria-hidden="true">⌫</span><span class="txt">delete</span></button>
@@ -271,6 +272,19 @@
         <button id="log-clear" type="button" class="pbtn warn">Clear log</button>
       </div>
       <div id="log-out"></div>
+    </section>
+
+    <section id="simple-section">
+      <h2>Simple mode</h2>
+      <p class="note">One page of big buttons for a child who is just starting. Tapping a button says the word and shows it in big letters, replacing the last one. There is no message bar, no tabs and nothing to navigate. Get back here the usual way: hold the gear for 2 seconds. Off by default.</p>
+      <label class="row chk"><input type="checkbox" id="set-simple"> Simple mode (one page of big buttons)</label>
+      <p class="note">Words on the page (up to 9, in this order):</p>
+      <div id="simple-words" class="simple-words"></div>
+      <label class="row">Add a word
+        <select id="simple-add"></select>
+        <button id="simple-addbtn" type="button" class="pbtn">Add</button>
+      </label>
+      <div class="btns"><button id="simple-reset" type="button" class="pbtn">Back to the usual words</button></div>
     </section>
 
     <section id="share-section">

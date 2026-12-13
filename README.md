@@ -1,7 +1,7 @@
 # Word Board
 
 **A free talking word board (AAC) for iPad. No account, no app store, no tracking.**
-Version **1.6.0**.
+Version **1.7.0**.
 
 ## Start today (2 minutes)
 
@@ -25,6 +25,13 @@ assessment. Start where it feels easy and turn it up any time if your child is a
 **classic** (the default), **chunky** (3D keys that sink when pressed), **tint** (pale tiles
 with a thick colour edge and bigger pictures) or **pebble** (soft rounded pastel buttons).
 Only the surface of the buttons changes: every word keeps its place and its colour.
+
+**Simple mode (1.7.0).** For a child who is just starting: parent settings → *Simple mode*
+turns the board into **one page of nine big buttons** (more, help, all done, milk, water, yes, no,
+please, thank you). A tap says the word and shows it in big letters at the top, replacing the
+last one. There is no message bar, no tabs, no folders and nothing to navigate; the gear still
+opens parent settings with the usual 2-second hold. Parents can pick up to nine words from the
+whole vocabulary. It follows the Look settings (Button look, contrast, text size). Off by default.
 
 **Share it.** Parent settings → *Share Word Board* has a share button, a copy-link button and a
 QR code. (Sharing is only in parent settings, never on the child's board.)
@@ -63,6 +70,9 @@ device. Parent settings can save a backup of those device additions and restore 
   message, **delete** removes the last word (on the keyboard it removes the last letter),
   **clear** empties the bar. Tapping the bar also speaks it. While speaking, the word being
   said is highlighted (when the voice reports word timing).
+- **Simple mode (1.7.0, parent setting, off by default).** One page of up to nine big word
+  buttons and a big word display; see *Simple mode* above. Words, abc and paths are hidden
+  while it is on; switching it off brings the normal board back exactly as it was.
 - **home (WORDS).** A fixed grid of word buttons. Tapping a word **speaks it right away and
   adds it to the bar**. Folder buttons (bottom row) open category pages. The **home** tab
   always sits in the same place and goes back to the home page. After a word inside a folder
